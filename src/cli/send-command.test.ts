@@ -27,6 +27,13 @@ describe("send command", () => {
         messages: {
           list: async () => [],
           search: async () => ({ mode: "fts", warning: null, items: [] }),
+          show: async () => null,
+          context: async () => null,
+          export: async () => ({
+            format: "json",
+            output: "/tmp/x.json",
+            count: 0,
+          }),
         },
         send: {
           sendText: async (options) => {

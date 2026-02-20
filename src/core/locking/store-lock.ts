@@ -34,19 +34,36 @@ export async function acquireStoreLock(storeDir: string): Promise<StoreLock> {
     command: process.argv.join(" "),
   };
 
-  try {
-    await writeFile(lockPath, JSON.stringify(holder, null, 2), {
-      encoding: "utf8",
-      flag: "wx",
-      mode: 0o600,
-    });
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err.code !== "EEXIST") {
-      throw error;
-    }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await writeFile(lockPath, JSON.stringify(holder, null, 2), {
+        encoding: "utf8",
+        flag: "wx",
+        mode: 0o600,
+      });
+      break;
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException;
+      if (err.code !== "EEXIST") {
+        throw error;
+      }
 
-    throw new StoreLockedError(storeDir, await readExistingHolder(lockPath));
+      const existingHolder = await readExistingHolder(lockPath);
+      if (existingHolder && !isProcessRunning(existingHolder.pid)) {
+        try {
+          await unlink(lockPath);
+          continue;
+        } catch (unlinkError) {
+          const unlinkErr = unlinkError as NodeJS.ErrnoException;
+          if (unlinkErr.code === "ENOENT") {
+            continue;
+          }
+          throw unlinkError;
+        }
+      }
+
+      throw new StoreLockedError(storeDir, existingHolder);
+    }
   }
 
   return {
@@ -87,4 +104,21 @@ async function readExistingHolder(
   }
 
   return null;
+}
+
+function isProcessRunning(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err.code === "ESRCH") {
+      return false;
+    }
+    return true;
+  }
 }

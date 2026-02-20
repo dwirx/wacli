@@ -11,6 +11,7 @@ export type MessageQueryFilters = {
 };
 
 export type MessageRow = {
+  rowid: number;
   chat_jid: string;
   msg_id: string;
   sender_jid: string | null;
@@ -42,6 +43,7 @@ export class MessagesRepository {
 
     const sql = `
       SELECT
+        m.rowid,
         m.chat_jid,
         m.msg_id,
         m.sender_jid,
@@ -71,6 +73,7 @@ export class MessagesRepository {
 
     const sql = `
       SELECT
+        m.rowid,
         m.chat_jid,
         m.msg_id,
         m.sender_jid,
@@ -102,6 +105,7 @@ export class MessagesRepository {
 
     const sql = `
       SELECT
+        m.rowid,
         m.chat_jid,
         m.msg_id,
         m.sender_jid,
@@ -123,6 +127,84 @@ export class MessagesRepository {
     `;
 
     return this.db.query(sql).all(...params) as MessageRow[];
+  }
+
+  findByChatAndId(chatJid: string, msgId: string): MessageRow | null {
+    const sql = `
+      SELECT
+        m.rowid,
+        m.chat_jid,
+        m.msg_id,
+        m.sender_jid,
+        m.ts,
+        m.from_me,
+        m.text,
+        m.media_type,
+        COALESCE(m.media_caption, m.filename) AS snippet
+      FROM messages m
+      WHERE m.chat_jid = ? AND m.msg_id = ?
+      LIMIT 1
+    `;
+
+    return this.db.query(sql).get(chatJid, msgId) as MessageRow | null;
+  }
+
+  findContextByRow(
+    chatJid: string,
+    ts: number,
+    rowid: number,
+    before: number,
+    after: number,
+  ): { beforeItems: MessageRow[]; afterItems: MessageRow[] } {
+    const safeBefore = sanitizeLimit(before);
+    const safeAfter = sanitizeLimit(after);
+
+    const beforeSql = `
+      SELECT
+        m.rowid,
+        m.chat_jid,
+        m.msg_id,
+        m.sender_jid,
+        m.ts,
+        m.from_me,
+        m.text,
+        m.media_type,
+        COALESCE(m.media_caption, m.filename) AS snippet
+      FROM messages m
+      WHERE
+        m.chat_jid = ?
+        AND (m.ts < ? OR (m.ts = ? AND m.rowid < ?))
+      ORDER BY m.ts DESC, m.rowid DESC
+      LIMIT ?
+    `;
+
+    const afterSql = `
+      SELECT
+        m.rowid,
+        m.chat_jid,
+        m.msg_id,
+        m.sender_jid,
+        m.ts,
+        m.from_me,
+        m.text,
+        m.media_type,
+        COALESCE(m.media_caption, m.filename) AS snippet
+      FROM messages m
+      WHERE
+        m.chat_jid = ?
+        AND (m.ts > ? OR (m.ts = ? AND m.rowid > ?))
+      ORDER BY m.ts ASC, m.rowid ASC
+      LIMIT ?
+    `;
+
+    const beforeItems = this.db
+      .query(beforeSql)
+      .all(chatJid, ts, ts, rowid, safeBefore) as MessageRow[];
+    const afterItems = this.db
+      .query(afterSql)
+      .all(chatJid, ts, ts, rowid, safeAfter) as MessageRow[];
+
+    return { beforeItems, afterItems };
   }
 }
 

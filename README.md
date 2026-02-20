@@ -2,12 +2,15 @@
 
 `wacli` adalah WhatsApp CLI berbasis Bun + Baileys dengan penyimpanan lokal SQLite untuk sinkronisasi dan pencarian pesan cepat.
 
-## Fitur Saat Ini (v1 Foundation)
+## Fitur Saat Ini (v1 Foundation + Phase 2 awal)
 
 - Auth interaktif via QR: `auth`
 - Sync non-interaktif: `sync`
 - List dan search pesan lokal: `messages list`, `messages search`
+- Detail/context/export pesan: `messages show`, `messages context`, `messages export`
 - Kirim pesan teks: `send text`
+- Contacts lokal: `contacts search/show`, alias dan tags lokal
+- Chats/groups lokal: `chats list/show`, `groups list/info`
 - Store lock single-instance (`LOCK`) untuk mencegah konflik sesi
 - Output human-readable default, `--json` untuk scripting
 
@@ -38,7 +41,11 @@ Jalankan dari source:
 bun run src/index.ts help
 ```
 
-Catatan: command `--help` global belum aktif. Gunakan `help`.
+Atau gunakan flag global:
+
+```bash
+bun run src/index.ts --help
+```
 
 Mode development:
 
@@ -111,10 +118,35 @@ Dengan filter chat tertentu:
 bun run src/index.ts messages search "invoice" --chat 628123456789@s.whatsapp.net --limit 20
 ```
 
+### 5b. Lihat detail/context pesan
+
+```bash
+bun run src/index.ts messages show --chat 628123456789@s.whatsapp.net --id ABCDEF
+bun run src/index.ts messages context --chat 628123456789@s.whatsapp.net --id ABCDEF --before 3 --after 3
+```
+
+### 5c. Export pesan
+
+```bash
+bun run src/index.ts messages export --format json --output /tmp/messages.json --query invoice --limit 100
+bun run src/index.ts messages export --format csv --output /tmp/messages.csv --chat 628123456789@s.whatsapp.net --limit 200
+```
+
 ### 6. Kirim pesan teks
 
 ```bash
 bun run src/index.ts send text --to 628123456789 --message "Halo dari wacli"
+```
+
+### 7. Kelola kontak/chats/groups lokal
+
+```bash
+bun run src/index.ts contacts search "budi" --limit 20
+bun run src/index.ts contacts show --jid 628123456789@s.whatsapp.net
+bun run src/index.ts contacts alias set --jid 628123456789@s.whatsapp.net --alias "Budi Kerja"
+bun run src/index.ts contacts tags add --jid 628123456789@s.whatsapp.net --tag vip
+bun run src/index.ts chats list --limit 20
+bun run src/index.ts groups list --limit 20
 ```
 
 ## Global Flags
@@ -144,6 +176,22 @@ sync [--once] [--follow] [--download-media]
 
 messages list [--chat JID] [--from JID] [--limit N] [--before TS] [--after TS] [--type text|image|video|audio|document]
 messages search <query> [--chat JID] [--from JID] [--limit N] [--before TS] [--after TS] [--type text|image|video|audio|document]
+messages show --chat JID --id MSG_ID
+messages context --chat JID --id MSG_ID [--before N] [--after N]
+messages export --format json|csv --output PATH [--query Q] [--chat JID] [--from JID] [--limit N] [--before TS] [--after TS] [--type text|image|video|audio|document]
+
+contacts search <query> [--limit N]
+contacts show --jid JID
+contacts alias set --jid JID --alias "Name"
+contacts alias rm --jid JID
+contacts tags add --jid JID --tag TAG
+contacts tags rm --jid JID --tag TAG
+
+chats list [--query TEXT] [--limit N]
+chats show --jid JID
+
+groups list [--query TEXT] [--limit N]
+groups info --jid GROUP_JID
 
 send text --to PHONE_OR_JID --message TEXT
 
@@ -176,7 +224,7 @@ bun run check
 Artinya ada proses lain yang masih jalan atau lock stale.
 
 - Cek proses yang aktif.
-- Jika proses sudah mati tapi lock masih ada, hapus `~/.wacli/LOCK` lalu jalankan lagi.
+- `wacli` sekarang otomatis membersihkan stale lock (PID sudah mati) pada saat acquire lock.
 
 ### 2. `auth status: not authenticated` padahal baru auth
 

@@ -18,6 +18,28 @@ if (!storeDir) {
 const authDir = path.join(storeDir, "auth_info");
 const dbPath = path.join(storeDir, "wacli.db");
 const silentLogger = createSilentLogger();
+let stopRequested = false;
+let activeSocket = null;
+
+process.on("SIGINT", () => {
+  stopRequested = true;
+  process.stderr.write("Received SIGINT, stopping sync follow...\n");
+  try {
+    activeSocket?.end(undefined);
+  } catch {
+    // best effort
+  }
+});
+
+process.on("SIGTERM", () => {
+  stopRequested = true;
+  process.stderr.write("Received SIGTERM, stopping sync follow...\n");
+  try {
+    activeSocket?.end(undefined);
+  } catch {
+    // best effort
+  }
+});
 
 try {
   if (mode === "follow") {
@@ -33,7 +55,7 @@ try {
 }
 
 async function runOnce(authPath) {
-  const { socket, db, insertMessage } = await createSocket(authPath);
+  const { socket, db, writeMessageEnvelope } = await createSocket(authPath);
   let settled = false;
   let opened = false;
   let idleTimer = null;
@@ -124,12 +146,12 @@ async function runOnce(authPath) {
     });
 
     socket.ev.on("messages.upsert", (payload) => {
-      storePayloadMessages(insertMessage, payload?.messages);
+      storePayloadMessages(writeMessageEnvelope, payload?.messages);
       refreshIdleTimer();
     });
 
     socket.ev.on("messaging-history.set", (payload) => {
-      storePayloadMessages(insertMessage, payload?.messages);
+      storePayloadMessages(writeMessageEnvelope, payload?.messages);
       refreshIdleTimer();
     });
   });
@@ -137,9 +159,15 @@ async function runOnce(authPath) {
 
 async function runFollow(authPath) {
   let attempt = 0;
+  let connectedOnce = false;
 
   for (;;) {
-    const { socket, db, insertMessage } = await createSocket(authPath);
+    if (stopRequested) {
+      return;
+    }
+
+    const { socket, db, writeMessageEnvelope } = await createSocket(authPath);
+    activeSocket = socket;
 
     const result = await new Promise((resolve) => {
       socket.ev.on("connection.update", async (update) => {
@@ -157,6 +185,10 @@ async function runFollow(authPath) {
         }
 
         if (connection === "open") {
+          if (!connectedOnce) {
+            connectedOnce = true;
+            process.stderr.write("Sync follow connected.\n");
+          }
           attempt = 0;
           return;
         }
@@ -178,16 +210,21 @@ async function runFollow(authPath) {
             return;
           }
 
+          if (stopRequested) {
+            resolve({ shouldRetry: false, error: null });
+            return;
+          }
+
           resolve({ shouldRetry: true, error: null });
         }
       });
 
       socket.ev.on("messages.upsert", (payload) => {
-        storePayloadMessages(insertMessage, payload?.messages);
+        storePayloadMessages(writeMessageEnvelope, payload?.messages);
       });
 
       socket.ev.on("messaging-history.set", (payload) => {
-        storePayloadMessages(insertMessage, payload?.messages);
+        storePayloadMessages(writeMessageEnvelope, payload?.messages);
       });
     });
 
@@ -199,7 +236,12 @@ async function runFollow(authPath) {
     }
 
     attempt += 1;
-    const backoffMs = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
+    const baseBackoffMs = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
+    const jitterMs = Math.floor(Math.random() * 500);
+    const backoffMs = baseBackoffMs + jitterMs;
+    process.stderr.write(
+      `Sync disconnected, retrying in ${Math.floor(backoffMs / 1000)}s (attempt ${attempt}).\n`,
+    );
     await wait(backoffMs);
   }
 }
@@ -225,6 +267,7 @@ async function createSocket(authPath) {
     keepAliveIntervalMs: 20_000,
     logger: silentLogger,
   });
+  activeSocket = socket;
 
   socket.ev.on("creds.update", saveCreds);
   const db = new DatabaseSync(dbPath);
@@ -265,8 +308,50 @@ async function createSocket(authPath) {
       mime_type=COALESCE(excluded.mime_type, messages.mime_type),
       direct_path=COALESCE(excluded.direct_path, messages.direct_path)
   `);
+  const upsertChat = db.prepare(`
+    INSERT INTO chats (jid, name, kind, last_message_ts)
+    VALUES ($jid, NULL, $kind, $last_message_ts)
+    ON CONFLICT(jid) DO UPDATE SET
+      last_message_ts = CASE
+        WHEN chats.last_message_ts IS NULL OR excluded.last_message_ts > chats.last_message_ts
+        THEN excluded.last_message_ts
+        ELSE chats.last_message_ts
+      END
+  `);
+  const upsertContact = db.prepare(`
+    INSERT INTO contacts (jid, push_name, full_name, business_name, phone)
+    VALUES ($jid, NULL, NULL, NULL, $phone)
+    ON CONFLICT(jid) DO UPDATE SET
+      phone = COALESCE(excluded.phone, contacts.phone)
+  `);
+  const upsertGroup = db.prepare(`
+    INSERT INTO groups (jid, name, owner_jid, created_ts)
+    VALUES ($jid, NULL, NULL, NULL)
+    ON CONFLICT(jid) DO NOTHING
+  `);
 
-  return { socket, db, insertMessage };
+  const writeMessageEnvelope = (message) => {
+    const row = normalizeMessageRow(message);
+    if (!row) {
+      return;
+    }
+
+    try {
+      insertMessage.run(row.message);
+      upsertChat.run(row.chat);
+
+      if (row.contact) {
+        upsertContact.run(row.contact);
+      }
+      if (row.group) {
+        upsertGroup.run(row.group);
+      }
+    } catch {
+      // Best effort persistence; ignore malformed rows.
+    }
+  };
+
+  return { socket, db, writeMessageEnvelope };
 }
 
 async function wait(ms) {
@@ -287,22 +372,13 @@ function hasUsableSession(creds) {
   return hasIdentity && hasAccount && hasSecret;
 }
 
-function storePayloadMessages(insertMessage, messages) {
+function storePayloadMessages(writeMessageEnvelope, messages) {
   if (!Array.isArray(messages)) {
     return;
   }
 
   for (const message of messages) {
-    const row = normalizeMessageRow(message);
-    if (!row) {
-      continue;
-    }
-
-    try {
-      insertMessage.run(row);
-    } catch {
-      // Best effort persistence; ignore malformed rows.
-    }
+    writeMessageEnvelope(message);
   }
 }
 
@@ -384,19 +460,69 @@ function normalizeMessageRow(message) {
             ? body.documentMessage.directPath
             : null;
 
+  const chatKind = inferChatKind(chatJid);
+  const contactJid =
+    chatKind === "group"
+      ? senderJid?.endsWith("@s.whatsapp.net")
+        ? senderJid
+        : null
+      : chatJid.endsWith("@s.whatsapp.net")
+        ? chatJid
+        : null;
+
   return {
-    $chat_jid: chatJid,
-    $msg_id: msgId,
-    $sender_jid: senderJid,
-    $ts: ts,
-    $from_me: fromMe,
-    $text: text,
-    $media_type: mediaType,
-    $media_caption: mediaCaption,
-    $filename: documentName,
-    $mime_type: mimeType,
-    $direct_path: directPath,
+    message: {
+      $chat_jid: chatJid,
+      $msg_id: msgId,
+      $sender_jid: senderJid,
+      $ts: ts,
+      $from_me: fromMe,
+      $text: text,
+      $media_type: mediaType,
+      $media_caption: mediaCaption,
+      $filename: documentName,
+      $mime_type: mimeType,
+      $direct_path: directPath,
+    },
+    chat: {
+      $jid: chatJid,
+      $kind: chatKind,
+      $last_message_ts: ts,
+    },
+    contact: contactJid
+      ? {
+          $jid: contactJid,
+          $phone: jidToPhone(contactJid),
+        }
+      : null,
+    group:
+      chatKind === "group"
+        ? {
+            $jid: chatJid,
+          }
+        : null,
   };
+}
+
+function inferChatKind(jid) {
+  if (typeof jid !== "string") {
+    return "dm";
+  }
+  if (jid.endsWith("@g.us")) {
+    return "group";
+  }
+  if (jid.endsWith("@broadcast")) {
+    return "broadcast";
+  }
+  return "dm";
+}
+
+function jidToPhone(jid) {
+  if (typeof jid !== "string") {
+    return null;
+  }
+  const [left] = jid.split("@");
+  return left && /^\d+$/.test(left) ? left : null;
 }
 
 function inferMediaType(body) {

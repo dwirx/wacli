@@ -27,6 +27,14 @@ export function initializeSchema(db: Database): void {
       created_ts INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS contact_aliases (
+      jid TEXT PRIMARY KEY,
+      alias TEXT,
+      notes TEXT,
+      tags TEXT,
+      FOREIGN KEY (jid) REFERENCES contacts(jid) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS messages (
       rowid INTEGER PRIMARY KEY AUTOINCREMENT,
       chat_jid TEXT NOT NULL,
