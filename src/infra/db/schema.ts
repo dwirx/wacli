@@ -27,6 +27,12 @@ export function initializeSchema(db: Database): void {
       created_ts INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS lid_mappings (
+      lid_jid TEXT PRIMARY KEY,
+      pn_jid TEXT NOT NULL UNIQUE,
+      updated_ts INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS contact_aliases (
       jid TEXT PRIMARY KEY,
       alias TEXT,

@@ -209,6 +209,22 @@ describe("cli parser", () => {
     expect(parsed.alias).toBe("Budi");
   });
 
+  test("parses contacts list command", () => {
+    const parsed = parseCliArgs(["contacts", "list", "--limit", "10"]);
+    if ("error" in parsed) {
+      throw new Error(parsed.error);
+    }
+    expect(parsed.kind).toBe("contacts");
+    if (parsed.kind !== "contacts") {
+      return;
+    }
+    expect(parsed.action).toBe("list");
+    if (parsed.action !== "list") {
+      return;
+    }
+    expect(parsed.limit).toBe(10);
+  });
+
   test("parses chats list command", () => {
     const parsed = parseCliArgs([
       "chats",

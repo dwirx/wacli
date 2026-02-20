@@ -31,12 +31,20 @@ export class AddressBookRepository {
   listContacts(query: string | undefined, limit: number): ContactRow[] {
     const params: Array<string | number> = [Math.max(1, Math.min(500, limit))];
     const where = query
-      ? "WHERE c.jid LIKE ? OR c.push_name LIKE ? OR c.full_name LIKE ? OR c.business_name LIKE ? OR a.alias LIKE ?"
+      ? "WHERE c.jid LIKE ? OR c.push_name LIKE ? OR c.full_name LIKE ? OR c.business_name LIKE ? OR a.alias LIKE ? OR pn.jid LIKE ? OR pn.phone LIKE ?"
       : "";
 
     if (query) {
       const pattern = `%${query}%`;
-      params.unshift(pattern, pattern, pattern, pattern, pattern);
+      params.unshift(
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+      );
     }
 
     const rows = this.db
@@ -47,12 +55,14 @@ export class AddressBookRepository {
             c.push_name,
             c.full_name,
             c.business_name,
-            c.phone,
+            COALESCE(c.phone, pn.phone) AS phone,
             a.alias,
             a.notes,
             a.tags
           FROM contacts c
           LEFT JOIN contact_aliases a ON a.jid = c.jid
+          LEFT JOIN lid_mappings lm ON lm.lid_jid = c.jid
+          LEFT JOIN contacts pn ON pn.jid = lm.pn_jid
           ${where}
           ORDER BY COALESCE(a.alias, c.full_name, c.push_name, c.business_name, c.jid) COLLATE NOCASE ASC
           LIMIT ?
@@ -76,12 +86,14 @@ export class AddressBookRepository {
             c.push_name,
             c.full_name,
             c.business_name,
-            c.phone,
+            COALESCE(c.phone, pn.phone) AS phone,
             a.alias,
             a.notes,
             a.tags
           FROM contacts c
           LEFT JOIN contact_aliases a ON a.jid = c.jid
+          LEFT JOIN lid_mappings lm ON lm.lid_jid = c.jid
+          LEFT JOIN contacts pn ON pn.jid = lm.pn_jid
           WHERE c.jid = ?
           LIMIT 1
         `,
@@ -227,15 +239,16 @@ export class AddressBookRepository {
   }
 
   private ensureContactRow(jid: string): void {
+    const phone = jidToPhone(jid);
     this.db
       .query(
         `
           INSERT INTO contacts (jid, push_name, full_name, business_name, phone)
-          VALUES (?, NULL, NULL, NULL, NULL)
+          VALUES (?, NULL, NULL, NULL, ?)
           ON CONFLICT(jid) DO NOTHING
         `,
       )
-      .run(jid);
+      .run(jid, phone);
   }
 }
 
@@ -253,4 +266,12 @@ function parseTags(raw: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+function jidToPhone(jid: string): string | null {
+  const [left] = jid.split("@");
+  if (!left || !/^\d+$/.test(left)) {
+    return null;
+  }
+  return left;
 }

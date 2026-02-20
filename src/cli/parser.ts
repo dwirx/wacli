@@ -104,6 +104,13 @@ export type ParsedCommand =
       kind: "contacts";
       storeDir: string;
       json: boolean;
+      action: "list";
+      limit: number;
+    }
+  | {
+      kind: "contacts";
+      storeDir: string;
+      json: boolean;
       action: "search";
       query: string;
       limit: number;
@@ -663,6 +670,30 @@ export function parseCliArgs(argv: string[]): ParsedCommand | ParseError {
 
   if (command === "contacts") {
     const action = tokens.shift();
+    if (action === "list") {
+      let limit = 50;
+      while (tokens.length > 0) {
+        const flag = tokens.shift()!;
+        if (flag === "--limit") {
+          const value = tokens.shift();
+          const numeric = Number(value);
+          if (!value || !Number.isFinite(numeric) || numeric <= 0) {
+            return { error: `Invalid --limit value: ${value ?? ""}` };
+          }
+          limit = Math.floor(numeric);
+          continue;
+        }
+        return { error: `Unknown contacts list flag: ${flag}` };
+      }
+      return {
+        kind: "contacts",
+        storeDir,
+        json,
+        action: "list",
+        limit,
+      };
+    }
+
     if (action === "search") {
       const query = tokens.shift();
       if (!query) {
@@ -792,7 +823,9 @@ export function parseCliArgs(argv: string[]): ParsedCommand | ParseError {
       return { error: "contacts tags requires subcommand: add|rm" };
     }
 
-    return { error: "contacts requires subcommand: search|show|alias|tags" };
+    return {
+      error: "contacts requires subcommand: list|search|show|alias|tags",
+    };
   }
 
   if (command === "chats") {

@@ -67,10 +67,14 @@ async function runNodeSyncBridge(options: SyncOptions): Promise<void> {
   const mode = options.follow ? "follow" : "once";
 
   await new Promise<void>((resolve, reject) => {
-    const child = spawn("node", [scriptPath, options.storeDir, mode], {
-      stdio: "inherit",
-      env: process.env,
-    });
+    const child = spawn(
+      "node",
+      ["--no-warnings", scriptPath, options.storeDir, mode],
+      {
+        stdio: "inherit",
+        env: process.env,
+      },
+    );
 
     child.on("error", (error) => {
       reject(

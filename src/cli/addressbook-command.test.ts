@@ -2,6 +2,41 @@ import { describe, expect, test } from "bun:test";
 import { runCli } from "./app";
 
 describe("contacts/chats/groups command", () => {
+  test("runs contacts list", async () => {
+    const output: string[] = [];
+    const result = await runCli(
+      ["--store", "/tmp/wacli-ab", "contacts", "list"],
+      {
+        contacts: {
+          search: async () => [
+            {
+              jid: "1@s.whatsapp.net",
+              alias: "Budi",
+              fullName: "Budi Santoso",
+              pushName: null,
+              businessName: null,
+              phone: "62812",
+              notes: null,
+              tags: ["vip"],
+            },
+          ],
+          show: async () => null,
+          setAlias: async () => undefined,
+          removeAlias: async () => undefined,
+          addTag: async () => [],
+          removeTag: async () => [],
+        },
+        output: {
+          info: (line) => output.push(line),
+          error: () => undefined,
+        },
+      },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(output.join("\n")).toContain("Budi");
+  });
+
   test("runs contacts search", async () => {
     const output: string[] = [];
     const result = await runCli(

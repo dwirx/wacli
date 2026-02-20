@@ -10,6 +10,7 @@
 - Detail/context/export pesan: `messages show`, `messages context`, `messages export`
 - Kirim pesan teks: `send text`
 - Contacts lokal: `contacts search/show`, alias dan tags lokal
+- Contacts lokal: `contacts list/search/show`, alias dan tags lokal
 - Chats/groups lokal: `chats list/show`, `groups list/info`
 - Store lock single-instance (`LOCK`) untuk mencegah konflik sesi
 - Output human-readable default, `--json` untuk scripting
@@ -141,6 +142,7 @@ bun run src/index.ts send text --to 628123456789 --message "Halo dari wacli"
 ### 7. Kelola kontak/chats/groups lokal
 
 ```bash
+bun run src/index.ts contacts list --limit 50
 bun run src/index.ts contacts search "budi" --limit 20
 bun run src/index.ts contacts show --jid 628123456789@s.whatsapp.net
 bun run src/index.ts contacts alias set --jid 628123456789@s.whatsapp.net --alias "Budi Kerja"
@@ -148,6 +150,14 @@ bun run src/index.ts contacts tags add --jid 628123456789@s.whatsapp.net --tag v
 bun run src/index.ts chats list --limit 20
 bun run src/index.ts groups list --limit 20
 ```
+
+Catatan kualitas nama kontak:
+
+- Nama kontak didapat dari event `contacts.upsert`, `chats.upsert/update`, dan metadata pesan saat sync.
+- Mendukung Baileys v7 LID: jika ada pasangan LID<->PN, data kontak akan ditautkan otomatis.
+- Jalankan `sync --follow` beberapa menit setelah auth pertama agar metadata nama lebih lengkap.
+- Nama tampilan yang dipakai `contacts` adalah prioritas: alias lokal -> full name -> push name -> business name.
+- Jika data nama belum tersedia dari WA, CLI fallback ke nomor/JID supaya tetap mudah dikenali.
 
 ## Global Flags
 
@@ -181,6 +191,7 @@ messages context --chat JID --id MSG_ID [--before N] [--after N]
 messages export --format json|csv --output PATH [--query Q] [--chat JID] [--from JID] [--limit N] [--before TS] [--after TS] [--type text|image|video|audio|document]
 
 contacts search <query> [--limit N]
+contacts list [--limit N]
 contacts show --jid JID
 contacts alias set --jid JID --alias "Name"
 contacts alias rm --jid JID
@@ -242,6 +253,14 @@ Jalankan lagi `sync --once` dan tunggu sampai selesai, lalu cek list lagi:
 ```bash
 bun run src/index.ts sync --once
 bun run src/index.ts messages list --limit 20
+```
+
+Jika pesan ada tapi nama kontak belum tampil lengkap:
+
+```bash
+bun run src/index.ts sync --follow
+# biarkan jalan 2-5 menit lalu Ctrl+C
+bun run src/index.ts contacts list --limit 100
 ```
 
 ### 4. Error `401 conflict device_removed`

@@ -20,6 +20,13 @@ const dbPath = path.join(storeDir, "wacli.db");
 const silentLogger = createSilentLogger();
 let stopRequested = false;
 let activeSocket = null;
+const stats = {
+  messageRows: 0,
+  chatRows: 0,
+  contactRows: 0,
+  groupRows: 0,
+  lidMappings: 0,
+};
 
 process.on("SIGINT", () => {
   stopRequested = true;
@@ -55,7 +62,15 @@ try {
 }
 
 async function runOnce(authPath) {
-  const { socket, db, writeMessageEnvelope } = await createSocket(authPath);
+  const {
+    socket,
+    db,
+    writeMessageEnvelope,
+    storeContactsPayload,
+    storeChatsPayload,
+    storeGroupsPayload,
+    storeLidMappingsPayload,
+  } = await createSocket(authPath);
   let settled = false;
   let opened = false;
   let idleTimer = null;
@@ -81,6 +96,8 @@ async function runOnce(authPath) {
       if (idleTimer) {
         clearTimeout(idleTimer);
       }
+      const totals = getTotals(db);
+      process.stderr.write(renderSyncSummary(stats, totals));
       await socket.end(undefined);
       db.close();
       resolve(undefined);
@@ -151,7 +168,43 @@ async function runOnce(authPath) {
     });
 
     socket.ev.on("messaging-history.set", (payload) => {
-      storePayloadMessages(writeMessageEnvelope, payload?.messages);
+      storeHistoryPayload(
+        writeMessageEnvelope,
+        storeContactsPayload,
+        storeChatsPayload,
+        storeGroupsPayload,
+        payload,
+      );
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("contacts.upsert", (payload) => {
+      storeContactsPayload(payload);
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("chats.upsert", (payload) => {
+      storeChatsPayload(payload);
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("chats.update", (payload) => {
+      storeChatsPayload(payload);
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("groups.upsert", (payload) => {
+      storeGroupsPayload(payload);
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("groups.update", (payload) => {
+      storeGroupsPayload(payload);
+      refreshIdleTimer();
+    });
+
+    socket.ev.on("lid-mapping.update", (payload) => {
+      storeLidMappingsPayload(payload);
       refreshIdleTimer();
     });
   });
@@ -166,7 +219,15 @@ async function runFollow(authPath) {
       return;
     }
 
-    const { socket, db, writeMessageEnvelope } = await createSocket(authPath);
+    const {
+      socket,
+      db,
+      writeMessageEnvelope,
+      storeContactsPayload,
+      storeChatsPayload,
+      storeGroupsPayload,
+      storeLidMappingsPayload,
+    } = await createSocket(authPath);
     activeSocket = socket;
 
     const result = await new Promise((resolve) => {
@@ -224,7 +285,37 @@ async function runFollow(authPath) {
       });
 
       socket.ev.on("messaging-history.set", (payload) => {
-        storePayloadMessages(writeMessageEnvelope, payload?.messages);
+        storeHistoryPayload(
+          writeMessageEnvelope,
+          storeContactsPayload,
+          storeChatsPayload,
+          storeGroupsPayload,
+          payload,
+        );
+      });
+
+      socket.ev.on("contacts.upsert", (payload) => {
+        storeContactsPayload(payload);
+      });
+
+      socket.ev.on("chats.upsert", (payload) => {
+        storeChatsPayload(payload);
+      });
+
+      socket.ev.on("chats.update", (payload) => {
+        storeChatsPayload(payload);
+      });
+
+      socket.ev.on("groups.upsert", (payload) => {
+        storeGroupsPayload(payload);
+      });
+
+      socket.ev.on("groups.update", (payload) => {
+        storeGroupsPayload(payload);
+      });
+
+      socket.ev.on("lid-mapping.update", (payload) => {
+        storeLidMappingsPayload(payload);
       });
     });
 
@@ -310,8 +401,9 @@ async function createSocket(authPath) {
   `);
   const upsertChat = db.prepare(`
     INSERT INTO chats (jid, name, kind, last_message_ts)
-    VALUES ($jid, NULL, $kind, $last_message_ts)
+    VALUES ($jid, $name, $kind, $last_message_ts)
     ON CONFLICT(jid) DO UPDATE SET
+      name = COALESCE(excluded.name, chats.name),
       last_message_ts = CASE
         WHEN chats.last_message_ts IS NULL OR excluded.last_message_ts > chats.last_message_ts
         THEN excluded.last_message_ts
@@ -320,14 +412,27 @@ async function createSocket(authPath) {
   `);
   const upsertContact = db.prepare(`
     INSERT INTO contacts (jid, push_name, full_name, business_name, phone)
-    VALUES ($jid, NULL, NULL, NULL, $phone)
+    VALUES ($jid, $push_name, $full_name, $business_name, $phone)
     ON CONFLICT(jid) DO UPDATE SET
+      push_name = COALESCE(excluded.push_name, contacts.push_name),
+      full_name = COALESCE(excluded.full_name, contacts.full_name),
+      business_name = COALESCE(excluded.business_name, contacts.business_name),
       phone = COALESCE(excluded.phone, contacts.phone)
   `);
   const upsertGroup = db.prepare(`
     INSERT INTO groups (jid, name, owner_jid, created_ts)
-    VALUES ($jid, NULL, NULL, NULL)
-    ON CONFLICT(jid) DO NOTHING
+    VALUES ($jid, $name, $owner_jid, $created_ts)
+    ON CONFLICT(jid) DO UPDATE SET
+      name = COALESCE(excluded.name, groups.name),
+      owner_jid = COALESCE(excluded.owner_jid, groups.owner_jid),
+      created_ts = COALESCE(excluded.created_ts, groups.created_ts)
+  `);
+  const upsertLidMapping = db.prepare(`
+    INSERT INTO lid_mappings (lid_jid, pn_jid, updated_ts)
+    VALUES ($lid_jid, $pn_jid, $updated_ts)
+    ON CONFLICT(lid_jid) DO UPDATE SET
+      pn_jid = excluded.pn_jid,
+      updated_ts = excluded.updated_ts
   `);
 
   const writeMessageEnvelope = (message) => {
@@ -338,20 +443,129 @@ async function createSocket(authPath) {
 
     try {
       insertMessage.run(row.message);
+      stats.messageRows += 1;
       upsertChat.run(row.chat);
+      stats.chatRows += 1;
 
       if (row.contact) {
         upsertContact.run(row.contact);
+        stats.contactRows += 1;
+      }
+      if (row.altContact) {
+        upsertContact.run(row.altContact);
+        stats.contactRows += 1;
+      }
+      if (row.lidMapping) {
+        upsertLidMapping.run(row.lidMapping);
+        stats.lidMappings += 1;
       }
       if (row.group) {
         upsertGroup.run(row.group);
+        stats.groupRows += 1;
       }
     } catch {
       // Best effort persistence; ignore malformed rows.
     }
   };
 
-  return { socket, db, writeMessageEnvelope };
+  const storeContactsPayload = (payload) => {
+    if (!Array.isArray(payload)) {
+      return;
+    }
+
+    for (const contact of payload) {
+      const row = normalizeContactEntry(contact);
+      if (!row) {
+        continue;
+      }
+
+      try {
+        upsertContact.run(row);
+        stats.contactRows += 1;
+        if (row.altContact) {
+          upsertContact.run(row.altContact);
+          stats.contactRows += 1;
+        }
+        if (row.lidMapping) {
+          upsertLidMapping.run(row.lidMapping);
+          stats.lidMappings += 1;
+        }
+      } catch {
+        // Best effort.
+      }
+    }
+  };
+
+  const storeChatsPayload = (payload) => {
+    if (!Array.isArray(payload)) {
+      return;
+    }
+
+    for (const chat of payload) {
+      const row = normalizeChatEntry(chat);
+      if (!row) {
+        continue;
+      }
+
+      try {
+        upsertChat.run(row);
+        stats.chatRows += 1;
+        if (row.$kind === "group") {
+          upsertGroup.run({
+            $jid: row.$jid,
+            $name: row.$name,
+            $owner_jid: null,
+            $created_ts: null,
+          });
+          stats.groupRows += 1;
+        }
+      } catch {
+        // Best effort.
+      }
+    }
+  };
+
+  const storeGroupsPayload = (payload) => {
+    if (!Array.isArray(payload)) {
+      return;
+    }
+
+    for (const group of payload) {
+      const row = normalizeGroupEntry(group);
+      if (!row) {
+        continue;
+      }
+
+      try {
+        upsertGroup.run(row);
+        stats.groupRows += 1;
+      } catch {
+        // Best effort.
+      }
+    }
+  };
+
+  const storeLidMappingsPayload = (payload) => {
+    const entries = normalizeLidMappingsPayload(payload);
+    for (const entry of entries) {
+      try {
+        upsertLidMapping.run(entry);
+        stats.lidMappings += 1;
+      } catch {
+        // Best effort.
+      }
+    }
+  };
+
+  return {
+    socket,
+    db,
+    writeMessageEnvelope,
+    storeContactsPayload,
+    storeChatsPayload,
+    storeGroupsPayload,
+    storeLidMappingsPayload,
+  };
 }
 
 async function wait(ms) {
@@ -382,6 +596,23 @@ function storePayloadMessages(writeMessageEnvelope, messages) {
   }
 }
 
+function storeHistoryPayload(
+  writeMessageEnvelope,
+  storeContactsPayload,
+  storeChatsPayload,
+  storeGroupsPayload,
+  payload,
+) {
+  if (!payload || typeof payload !== "object") {
+    return;
+  }
+
+  storePayloadMessages(writeMessageEnvelope, payload.messages);
+  storeContactsPayload(payload.contacts);
+  storeChatsPayload(payload.chats);
+  storeGroupsPayload(payload.groups);
+}
+
 function normalizeMessageRow(message) {
   if (!message || typeof message !== "object") {
     return null;
@@ -392,17 +623,22 @@ function normalizeMessageRow(message) {
     return null;
   }
 
-  const chatJid = typeof key.remoteJid === "string" ? key.remoteJid : null;
+  const chatJid = selectPreferredJid(key.remoteJid, key.remoteJidAlt);
   const msgId = typeof key.id === "string" ? key.id : null;
   if (!chatJid || !msgId) {
     return null;
   }
 
   const fromMe = key.fromMe === true ? 1 : 0;
-  const senderJid =
-    typeof key.participant === "string" ? key.participant : chatJid;
+  const participantJid = selectPreferredJid(
+    key.participant,
+    key.participantAlt,
+  );
+  const senderJid = participantJid ?? chatJid;
 
-  const ts = normalizeTimestamp(message.messageTimestamp);
+  const ts =
+    normalizeTimestamp(message.messageTimestamp) ??
+    Math.floor(Date.now() / 1000);
   const body = message.message ?? {};
 
   const conversation =
@@ -461,14 +697,28 @@ function normalizeMessageRow(message) {
             : null;
 
   const chatKind = inferChatKind(chatJid);
+  const pushName = cleanDisplayName(message.pushName);
+  const altChatJid = getAlternateJid(chatJid, key.remoteJid, key.remoteJidAlt);
+  const altSenderJid = getAlternateJid(
+    senderJid,
+    key.participant,
+    key.participantAlt,
+  );
   const contactJid =
     chatKind === "group"
-      ? senderJid?.endsWith("@s.whatsapp.net")
+      ? isLikelyUserJid(senderJid)
         ? senderJid
         : null
-      : chatJid.endsWith("@s.whatsapp.net")
+      : isLikelyUserJid(chatJid)
         ? chatJid
         : null;
+  const alternateForContact = chatKind === "group" ? altSenderJid : altChatJid;
+  const altContact = buildAlternateContact(
+    contactJid,
+    alternateForContact,
+    pushName,
+  );
+  const lidMapping = buildLidMapping(contactJid, alternateForContact);
 
   return {
     message: {
@@ -486,21 +736,112 @@ function normalizeMessageRow(message) {
     },
     chat: {
       $jid: chatJid,
+      $name: chatKind === "dm" ? pushName : null,
       $kind: chatKind,
       $last_message_ts: ts,
     },
     contact: contactJid
       ? {
           $jid: contactJid,
+          $push_name: pushName,
+          $full_name: null,
+          $business_name: null,
           $phone: jidToPhone(contactJid),
         }
       : null,
+    altContact,
+    lidMapping,
     group:
       chatKind === "group"
         ? {
             $jid: chatJid,
+            $name: null,
+            $owner_jid: null,
+            $created_ts: null,
           }
         : null,
+  };
+}
+
+function normalizeContactEntry(contact) {
+  if (!contact || typeof contact !== "object") {
+    return null;
+  }
+
+  const jid = selectPreferredJid(contact.id, contact.jid);
+  if (!jid) {
+    return null;
+  }
+
+  const alternate =
+    typeof contact.phoneNumber === "string"
+      ? toPnJid(contact.phoneNumber)
+      : typeof contact.lid === "string"
+        ? contact.lid
+        : null;
+
+  return {
+    $jid: jid,
+    $push_name: cleanDisplayName(contact.notify || contact.name || null),
+    $full_name: cleanDisplayName(contact.name || null),
+    $business_name: cleanDisplayName(
+      contact.verifiedName || contact.businessName || null,
+    ),
+    $phone: jidToPhone(jid) ?? jidToPhone(alternate),
+    altContact: buildAlternateContact(
+      jid,
+      alternate,
+      cleanDisplayName(contact.notify || contact.name || null),
+    ),
+    lidMapping: buildLidMapping(jid, alternate),
+  };
+}
+
+function normalizeChatEntry(chat) {
+  if (!chat || typeof chat !== "object") {
+    return null;
+  }
+
+  const jid = typeof chat.id === "string" ? chat.id : null;
+  if (!jid) {
+    return null;
+  }
+
+  return {
+    $jid: jid,
+    $name: cleanDisplayName(chat.name || chat.subject || null),
+    $kind: inferChatKind(jid),
+    $last_message_ts: normalizeTimestamp(
+      chat.conversationTimestamp ?? chat.lastMessageRecvTimestamp ?? null,
+    ),
+  };
+}
+
+function normalizeGroupEntry(group) {
+  if (!group || typeof group !== "object") {
+    return null;
+  }
+
+  const jid =
+    typeof group.id === "string"
+      ? group.id
+      : typeof group.jid === "string"
+        ? group.jid
+        : null;
+  if (!jid) {
+    return null;
+  }
+
+  return {
+    $jid: jid,
+    $name: cleanDisplayName(group.subject || group.name || null),
+    $owner_jid:
+      typeof group.owner === "string"
+        ? group.owner
+        : typeof group.ownerJid === "string"
+          ? group.ownerJid
+          : null,
+    $created_ts: normalizeTimestamp(group.creation ?? group.createdAt ?? null),
   };
 }
 
@@ -514,7 +855,123 @@ function inferChatKind(jid) {
   if (jid.endsWith("@broadcast")) {
     return "broadcast";
   }
+  if (jid.endsWith("@lid")) {
+    return "dm";
+  }
   return "dm";
+}
+
+function isLikelyUserJid(jid) {
+  if (typeof jid !== "string") {
+    return false;
+  }
+
+  return jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid");
+}
+
+function isLidJid(jid) {
+  return typeof jid === "string" && jid.endsWith("@lid");
+}
+
+function isPnJid(jid) {
+  return typeof jid === "string" && jid.endsWith("@s.whatsapp.net");
+}
+
+function selectPreferredJid(primary, alternate) {
+  const a = typeof primary === "string" ? primary : null;
+  const b = typeof alternate === "string" ? alternate : null;
+  if (isLidJid(a)) {
+    return a;
+  }
+  if (isLidJid(b)) {
+    return b;
+  }
+  return a ?? b;
+}
+
+function getAlternateJid(selected, primary, alternate) {
+  const a = typeof primary === "string" ? primary : null;
+  const b = typeof alternate === "string" ? alternate : null;
+  if (selected === a) {
+    return b;
+  }
+  if (selected === b) {
+    return a;
+  }
+  return b ?? a;
+}
+
+function buildLidMapping(primary, alternate) {
+  if (isLidJid(primary) && isPnJid(alternate)) {
+    return {
+      $lid_jid: primary,
+      $pn_jid: alternate,
+      $updated_ts: Math.floor(Date.now() / 1000),
+    };
+  }
+
+  if (isPnJid(primary) && isLidJid(alternate)) {
+    return {
+      $lid_jid: alternate,
+      $pn_jid: primary,
+      $updated_ts: Math.floor(Date.now() / 1000),
+    };
+  }
+
+  return null;
+}
+
+function buildAlternateContact(primary, alternate, name) {
+  if (
+    typeof alternate !== "string" ||
+    !isLikelyUserJid(alternate) ||
+    primary === alternate
+  ) {
+    return null;
+  }
+
+  return {
+    $jid: alternate,
+    $push_name: name,
+    $full_name: null,
+    $business_name: null,
+    $phone: jidToPhone(alternate),
+  };
+}
+
+function normalizeLidMappingsPayload(payload) {
+  const entries = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === "object"
+      ? [payload]
+      : [];
+  const results = [];
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+
+    const lid = typeof entry.lid === "string" ? entry.lid : null;
+    const pn =
+      typeof entry.pn === "string"
+        ? entry.pn
+        : typeof entry.phoneNumber === "string"
+          ? toPnJid(entry.phoneNumber)
+          : null;
+
+    if (!isLidJid(lid) || !isPnJid(pn)) {
+      continue;
+    }
+
+    results.push({
+      $lid_jid: lid,
+      $pn_jid: pn,
+      $updated_ts: Math.floor(Date.now() / 1000),
+    });
+  }
+
+  return results;
 }
 
 function jidToPhone(jid) {
@@ -523,6 +980,22 @@ function jidToPhone(jid) {
   }
   const [left] = jid.split("@");
   return left && /^\d+$/.test(left) ? left : null;
+}
+
+function toPnJid(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  if (value.endsWith("@s.whatsapp.net")) {
+    return value;
+  }
+
+  const digits = value.replace(/[^\d]/g, "");
+  if (!digits) {
+    return null;
+  }
+  return `${digits}@s.whatsapp.net`;
 }
 
 function inferMediaType(body) {
@@ -542,6 +1015,10 @@ function inferMediaType(body) {
 }
 
 function normalizeTimestamp(value) {
+  if (value === null || value === undefined) {
+    return null;
+  }
+
   if (typeof value === "number" && Number.isFinite(value)) {
     return value > 10_000_000_000 ? Math.floor(value / 1000) : value;
   }
@@ -558,7 +1035,57 @@ function normalizeTimestamp(value) {
     }
   }
 
-  return Math.floor(Date.now() / 1000);
+  return null;
+}
+
+function cleanDisplayName(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function getTotals(db) {
+  const count = (table) => {
+    const row = db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
+    return Number(row?.c ?? 0);
+  };
+
+  return {
+    messages: count("messages"),
+    chats: count("chats"),
+    contacts: count("contacts"),
+    groups: count("groups"),
+    lidMappings: count("lid_mappings"),
+  };
+}
+
+function renderSyncSummary(delta, totals) {
+  const headers = ["metric", "delta", "total"];
+  const rows = [
+    ["messages", String(delta.messageRows), String(totals.messages)],
+    ["chats", String(delta.chatRows), String(totals.chats)],
+    ["contacts", String(delta.contactRows), String(totals.contacts)],
+    ["groups", String(delta.groupRows), String(totals.groups)],
+    ["lid_mappings", String(delta.lidMappings), String(totals.lidMappings)],
+  ];
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rows.map((row) => row[index]?.length ?? 0)),
+  );
+  const join = (cols) =>
+    cols
+      .map((col, index) => col.padEnd(widths[index] ?? col.length))
+      .join("  ");
+  const lines = [
+    "Sync summary (real):",
+    join(headers),
+    join(widths.map((w) => "-".repeat(w))),
+    ...rows.map(join),
+    "",
+  ];
+  return `${lines.join("\n")}\n`;
 }
 
 function createSilentLogger() {

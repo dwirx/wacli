@@ -342,6 +342,18 @@ export async function runCli(
     }
 
     if (parsed.kind === "contacts") {
+      if (parsed.action === "list") {
+        const items = await deps.contacts.search(
+          parsed.storeDir,
+          "",
+          parsed.limit,
+        );
+        if (!parsed.json) {
+          deps.output.info(renderContactsTable(items));
+        }
+        return { exitCode: 0, data: { items } };
+      }
+
       if (parsed.action === "search") {
         const items = await deps.contacts.search(
           parsed.storeDir,
@@ -628,6 +640,7 @@ export function renderHelp(): string {
     "  messages show --chat JID --id MSG_ID",
     "  messages context --chat JID --id MSG_ID [--before N] [--after N]",
     "  messages export --format json|csv --output PATH [--query Q] [--chat JID] [--from JID] [--limit N] [--before TS] [--after TS] [--type text|image|video|audio|document]",
+    "  contacts list [--limit N]",
     "  contacts search <query> [--limit N]",
     "  contacts show --jid JID",
     '  contacts alias set --jid JID --alias "Name"',
@@ -657,8 +670,8 @@ function renderContactsTable(
   const rows = items.map((item) => [
     item.jid,
     item.alias ?? "-",
-    item.fullName ?? item.pushName ?? item.businessName ?? "-",
-    item.phone ?? "-",
+    resolveContactName(item),
+    item.phone ?? jidToNumeric(item.jid) ?? "-",
     item.tags.join(", "),
   ]);
 
@@ -675,7 +688,7 @@ function renderChatsTable(
 ): string {
   const rows = items.map((item) => [
     item.jid,
-    item.name ?? "-",
+    item.name ?? jidLeft(item.jid) ?? "-",
     item.kind,
     item.lastMessageTs ? String(item.lastMessageTs) : "-",
   ]);
@@ -692,9 +705,41 @@ function renderGroupsTable(
 ): string {
   const rows = items.map((item) => [
     item.jid,
-    item.name ?? "-",
+    item.name ?? jidLeft(item.jid) ?? "-",
     item.ownerJid ?? "-",
     item.createdTs ? String(item.createdTs) : "-",
   ]);
   return renderTable(["jid", "name", "owner_jid", "created_ts"], rows);
+}
+
+function resolveContactName(item: {
+  alias: string | null;
+  fullName: string | null;
+  pushName: string | null;
+  businessName: string | null;
+  phone: string | null;
+  jid: string;
+}): string {
+  return (
+    item.alias ??
+    item.fullName ??
+    item.pushName ??
+    item.businessName ??
+    item.phone ??
+    jidLeft(item.jid) ??
+    "-"
+  );
+}
+
+function jidLeft(jid: string): string | null {
+  const [left] = jid.split("@");
+  return left || null;
+}
+
+function jidToNumeric(jid: string): string | null {
+  const left = jidLeft(jid);
+  if (!left || !/^\d+$/.test(left)) {
+    return null;
+  }
+  return left;
 }
