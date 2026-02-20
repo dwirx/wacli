@@ -46,15 +46,46 @@ export function initializeSchema(db: Database): void {
   `);
 
   try {
-    db.exec(`
+    migrateMessagesFtsIfNeeded(db);
+    createMessagesFtsObjects(db);
+    rebuildMessagesFtsIndex(db);
+  } catch {
+    // FTS5 is not available in some SQLite builds; search falls back to LIKE.
+  }
+}
+
+function migrateMessagesFtsIfNeeded(db: Database): void {
+  const row = db
+    .query<{ sql: string | null }, []>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'",
+    )
+    .get();
+
+  if (!row?.sql) {
+    return;
+  }
+
+  const isLegacyExternalContent = row.sql.includes("content='messages'");
+  if (!isLegacyExternalContent) {
+    return;
+  }
+
+  db.exec(`
+    DROP TRIGGER IF EXISTS messages_ai;
+    DROP TRIGGER IF EXISTS messages_ad;
+    DROP TRIGGER IF EXISTS messages_au;
+    DROP TABLE IF EXISTS messages_fts;
+  `);
+}
+
+function createMessagesFtsObjects(db: Database): void {
+  db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
       body,
       media_caption,
       filename,
       chat_name,
-      sender_name,
-      content='messages',
-      content_rowid='rowid'
+      sender_name
     );
 
     CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
@@ -74,7 +105,19 @@ export function initializeSchema(db: Database): void {
       VALUES (new.rowid, COALESCE(new.text, ''), COALESCE(new.media_caption, ''), COALESCE(new.filename, ''), '', '');
     END;
   `);
-  } catch {
-    // FTS5 is not available in some SQLite builds; search falls back to LIKE.
-  }
+}
+
+function rebuildMessagesFtsIndex(db: Database): void {
+  db.exec(`
+    DELETE FROM messages_fts;
+    INSERT INTO messages_fts(rowid, body, media_caption, filename, chat_name, sender_name)
+    SELECT
+      rowid,
+      COALESCE(text, ''),
+      COALESCE(media_caption, ''),
+      COALESCE(filename, ''),
+      '',
+      ''
+    FROM messages;
+  `);
 }
