@@ -1,5 +1,5 @@
 {
-  "name": "bun-template",
+  "name": "wacli",
   "private": true,
   "type": "module",
   "module": "src/index.ts",
@@ -13,10 +13,18 @@
     "//2": "=== Bundled Checks ===",
     "check:fast": "bun run lint && bun run fmt:check",
     "check": "bun run typecheck && bun run lint && bun run fmt:check",
-    "//3": "=== Convenience ===",
+    "//3": "=== Runtime & Build ===",
+    "dev": "bun --hot src/index.ts",
+    "start": "bun run src/index.ts",
+    "build": "rm -rf dist && bun build src/index.ts --target bun --outfile dist/wacli.js",
+    "//4": "=== Convenience ===",
     "fix": "bun run lint:fix && bun run fmt",
     "bench": "bash scripts/bench.sh",
     "prepare": "husky"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0-rc.9",
+    "qrcode-terminal": "^0.12.0"
   },
   "devDependencies": {
     "@nkzw/oxlint-config": "^1.0.1",

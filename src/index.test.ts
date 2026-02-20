@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { buildGreeting } from "./index";
+import { runCli } from "./index";
 
-describe("buildGreeting", () => {
-  test("returns default greeting", () => {
-    expect(buildGreeting()).toBe("Hello via Bun!");
-  });
+describe("wacli entry", () => {
+  test("returns help when command is empty", async () => {
+    const logs: string[] = [];
+    const result = await runCli(["--store", "/tmp/wacli-test-help"], {
+      output: {
+        info: (line) => {
+          logs.push(line);
+        },
+        error: () => undefined,
+      },
+    });
 
-  test("returns custom greeting name", () => {
-    expect(buildGreeting("Ramadhan")).toBe("Hello via Bun, Ramadhan!");
+    expect(result.exitCode).toBe(0);
+    expect(logs.join("\n")).toContain("Usage:");
   });
 });
